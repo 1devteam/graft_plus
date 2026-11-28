@@ -425,7 +425,10 @@ def collect_routes(subject: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
                 constructor = (_call_name(value.func) or "").rsplit(".", 1)[-1]
                 if constructor not in {"APIRouter", "FastAPI"}:
                     continue
-                prefix = _literal_string(_keyword(value, "prefix")) or ""
+                prefix_node = _keyword(value, "prefix")
+                prefix = _literal_string(prefix_node) if prefix_node is not None else ""
+                if prefix is None:
+                    continue
                 router_objects[(module, scope, name)] = {
                     "module": module,
                     "scope": scope,
@@ -454,6 +457,18 @@ def collect_routes(subject: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
             if len(keys) == 1:
                 function_results[(module, item.name)] = next(iter(keys))
 
+    def resolve_imported_module(module: str, name: str) -> str | None:
+        """Resolve a source-backed module imported directly or from a package."""
+        direct = imported_modules.get((module, name))
+        if direct in trees:
+            return direct
+        imported = imports.get((module, name))
+        if imported:
+            candidate = ".".join(imported)
+            if candidate in trees:
+                return candidate
+        return None
+
     def resolve_router_expr(module: str, scope: str, node: ast.AST) -> tuple[str, str, str] | None:
         if isinstance(node, ast.Name):
             local = (module, scope, node.id)
@@ -471,7 +486,7 @@ def collect_routes(subject: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
                 return function_results.get((target_module, target_name))
             return function_results.get((module, node.id))
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            imported_module = imported_modules.get((module, node.value.id))
+            imported_module = resolve_imported_module(module, node.value.id)
             if imported_module:
                 target = (imported_module, "module", node.attr)
                 if target in router_objects:
@@ -483,16 +498,27 @@ def collect_routes(subject: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
                     return function_results.get(imported)
                 return function_results.get((module, node.func.id))
             if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-                imported_module = imported_modules.get((module, node.func.value.id))
+                imported_module = resolve_imported_module(module, node.func.value.id)
                 if imported_module:
                     return function_results.get((imported_module, node.func.attr))
         return None
 
     # Third pass: route declarations plus explicit router composition.
     for module, (rel, tree) in trees.items():
+        # The module walk also reaches function bodies. Assign those nodes to
+        # their owning function pass instead of emitting duplicate module facts.
+        function_body_nodes = {
+            id(child)
+            for statement in tree.body
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for body_statement in statement.body
+            for child in ast.walk(body_statement)
+        }
         for scope, body in scope_bodies(tree):
             for statement in body:
                 for item in ast.walk(statement):
+                    if scope == "module" and id(item) in function_body_nodes:
+                        continue
                     if isinstance(item, ast.Call):
                         name = (_call_name(item.func) or "").rsplit(".", 1)[-1]
                         if name in {"path", "re_path", "url"} and item.args:
@@ -515,12 +541,14 @@ def collect_routes(subject: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
                         ):
                             parent = resolve_router_expr(module, scope, item.func.value)
                             child = resolve_router_expr(module, scope, item.args[0])
-                            if parent and child:
+                            prefix_node = _keyword(item, "prefix")
+                            prefix = _literal_string(prefix_node) if prefix_node is not None else ""
+                            if parent and child and prefix is not None:
                                 include_edges.append(
                                     {
                                         "parent": parent,
                                         "child": child,
-                                        "prefix": _literal_string(_keyword(item, "prefix")) or "",
+                                        "prefix": prefix,
                                         "source": rel,
                                         "line": item.lineno,
                                     }
