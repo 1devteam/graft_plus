@@ -454,6 +454,18 @@ def collect_routes(subject: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
             if len(keys) == 1:
                 function_results[(module, item.name)] = next(iter(keys))
 
+    def resolve_imported_module(module: str, name: str) -> str | None:
+        """Resolve a source-backed module imported directly or from a package."""
+        direct = imported_modules.get((module, name))
+        if direct in trees:
+            return direct
+        imported = imports.get((module, name))
+        if imported:
+            candidate = ".".join(imported)
+            if candidate in trees:
+                return candidate
+        return None
+
     def resolve_router_expr(module: str, scope: str, node: ast.AST) -> tuple[str, str, str] | None:
         if isinstance(node, ast.Name):
             local = (module, scope, node.id)
@@ -471,7 +483,7 @@ def collect_routes(subject: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
                 return function_results.get((target_module, target_name))
             return function_results.get((module, node.id))
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            imported_module = imported_modules.get((module, node.value.id))
+            imported_module = resolve_imported_module(module, node.value.id)
             if imported_module:
                 target = (imported_module, "module", node.attr)
                 if target in router_objects:
@@ -483,7 +495,7 @@ def collect_routes(subject: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
                     return function_results.get(imported)
                 return function_results.get((module, node.func.id))
             if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-                imported_module = imported_modules.get((module, node.func.value.id))
+                imported_module = resolve_imported_module(module, node.func.value.id)
                 if imported_module:
                     return function_results.get((imported_module, node.func.attr))
         return None
