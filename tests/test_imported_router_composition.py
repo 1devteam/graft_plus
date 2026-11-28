@@ -43,6 +43,7 @@ def test_imported_router_modules_and_factories_compose(tmp_path):
         "app.include_router(direct_items.router, prefix='/direct')\n"
         "app.include_router(factory.make(), prefix='/v2')\n"
         "app.include_router(unknown.router, prefix='/unknown')\n"
+        "app.include_router(item_module.router, prefix=DYNAMIC_PREFIX)\n"
     )
     graph = build_graph(subject=tmp_path)
     paths = {
