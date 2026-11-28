@@ -552,9 +552,9 @@ def collect_routes(subject: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
                                     detector="python_ast",
                                 )
                             continue
-                        if last not in _ROUTE_METHODS or not path_lit:
+                        if last not in _ROUTE_METHODS or path_lit is None:
                             continue
-                        if not owner or not path_lit.startswith("/"):
+                        if not owner or (path_lit and not path_lit.startswith("/")):
                             continue
                         if owner in {"mock", "unittest.mock"} or owner.endswith(".mock"):
                             continue
@@ -685,7 +685,12 @@ def collect_routes(subject: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
         current_prefix = join_path(accumulated_prefix, str(router.get("prefix") or ""))
         for route_id in declaration_ids_by_router.get(router_key, []):
             declaration_node = node_by_id[route_id]
-            full_path = join_path(current_prefix, str(declaration_node["path"]))
+            # FastAPI concatenates the route suffix to the composed prefix.
+            # Empty and slash suffixes are distinct under a nonempty prefix.
+            suffix = str(declaration_node["path"])
+            if not suffix and current_prefix == "/":
+                continue  # Empty unprefixed routes cannot be composed.
+            full_path = current_prefix.rstrip("/") + suffix if suffix.startswith("/") or not suffix else join_path(current_prefix, suffix)
             runtime_id = f"runtime-route:{declaration_node['method']}:{full_path}"
             runtime_sources[runtime_id].add(str(declaration_node.get("source") or ""))
             runtime_nodes.setdefault(
