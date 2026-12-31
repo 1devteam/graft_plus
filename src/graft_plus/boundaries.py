@@ -69,8 +69,8 @@ def _python_boundaries(source: str, text: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for node in ast.walk(tree):
         line = int(getattr(node, "lineno", 1))
-        segment = ast.get_source_segment(text, node) or ""
         if isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names):
+            segment = ast.get_source_segment(text, node) or ""
             rows.append(
                 _row(
                     kind="wildcard_import",
@@ -85,7 +85,21 @@ def _python_boundaries(source: str, text: str) -> list[dict[str, Any]]:
         if not isinstance(node, ast.Call):
             continue
         name = _call_name(node.func) or ""
-        if name in {"__import__", "importlib.import_module", "importlib.util.spec_from_file_location"}:
+        dynamic_load = name in {"__import__", "importlib.import_module", "importlib.util.spec_from_file_location"}
+        short_name = name.rsplit(".", 1)[-1]
+        container_call = name.startswith(("container.", "injector.")) and short_name in {
+            "get",
+            "provide",
+            "resolve",
+        }
+        injection = short_name in {"Depends", "Inject", "Provide"} or container_call
+        route_composition = short_name in {"include_router", "include", "mount"}
+        if not (dynamic_load or injection or route_composition):
+            continue
+        # ast.get_source_segment splits the entire source on each call. Extract
+        # only evidence for emitted facts; preserve exact evidence and order.
+        segment = ast.get_source_segment(text, node) or ""
+        if dynamic_load:
             argument = node.args[0] if node.args else None
             rows.append(
                 _row(
@@ -98,13 +112,7 @@ def _python_boundaries(source: str, text: str) -> list[dict[str, Any]]:
                     reason="The dynamic import API requires runtime evaluation; a literal argument is recorded but not promoted to an edge.",
                 )
             )
-        short_name = name.rsplit(".", 1)[-1]
-        container_call = name.startswith(("container.", "injector.")) and short_name in {
-            "get",
-            "provide",
-            "resolve",
-        }
-        if short_name in {"Depends", "Inject", "Provide"} or container_call:
+        if injection:
             provider = None
             if short_name in {"Depends", "Inject", "Provide"}:
                 provider = node.args[0] if node.args else next(
@@ -133,7 +141,7 @@ def _python_boundaries(source: str, text: str) -> list[dict[str, Any]]:
                     target_symbol=provider_symbol,
                 )
             )
-        if name.rsplit(".", 1)[-1] in {"include_router", "include", "mount"}:
+        if route_composition:
             rows.append(
                 _row(
                     kind="route_composition",

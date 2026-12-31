@@ -136,3 +136,28 @@ def test_boundary_rows_are_deterministic_and_do_not_create_edges(tmp_path):
     assert any(edge["type"] == "member_of_subsystem" for edge in first["edges"])
     ids = {node["id"] for node in first["nodes"]}
     assert all(edge["from"] in ids and edge["to"] in ids for edge in first["edges"])
+
+
+def test_python_boundary_source_segments_are_extracted_only_for_emitted_facts(monkeypatch):
+    """A large ordinary AST must not repeatedly resplit source for nonfacts."""
+    import ast
+    from graft_plus.boundaries import _python_boundaries
+
+    original = ast.get_source_segment
+    calls = []
+
+    def counted(text, node, **kwargs):
+        calls.append(node)
+        return original(text, node, **kwargs)
+
+    monkeypatch.setattr(ast, "get_source_segment", counted)
+    text = "\n".join(["value = ordinary(42)"] * 200 + [
+        "from module import *", "importlib.import_module(name)",
+        "Depends(provider)", "router.include_router(other)", "container.resolve(key)",
+    ])
+    rows = _python_boundaries("app.py", text)
+    assert len(calls) == len(rows) == 5
+    assert [row["evidence"] for row in rows] == [
+        "from module import *", "importlib.import_module(name)", "Depends(provider)",
+        "router.include_router(other)", "container.resolve(key)",
+    ]
